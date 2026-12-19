@@ -2,7 +2,7 @@ import manifest from "../../../node_modules/material-icon-theme/dist/material-ic
 
 const modules = import.meta.glob(
   "../../../node_modules/material-icon-theme/icons/*.svg",
-  { eager: true, as: "url" },
+  { eager: true, query: "?url", import: "default" },
 );
 
 const iconUrlMap = new Map<string, string>();

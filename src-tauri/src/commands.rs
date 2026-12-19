@@ -41,7 +41,11 @@ pub fn scan_directory(path: String) -> Result<FileNode, String> {
 // If it's a folder, it opens it, looks at every item inside, and if it finds ANOTHER folder, it calls ITSELF to open that one too!
 pub fn build_tree(path: &PathBuf) -> Result<FileNode, std::io::Error> {
     // Grab the name of the file/folder (fallback to empty string if it fails)
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
 
     // Create our base "Node" (the Javascript object we will eventually send to React)
     let mut node = FileNode {
@@ -56,77 +60,86 @@ pub fn build_tree(path: &PathBuf) -> Result<FileNode, std::io::Error> {
     // If it's a folder, we need to dig inside
     if path.is_dir() {
         let mut children = Vec::new();
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let child_path = entry.path();
-            let child_name = entry.file_name().to_string_lossy().to_string();
+        if let Ok(read_dir) = fs::read_dir(path) {
+            for entry in read_dir.filter_map(|e| e.ok()) {
+                let child_path = entry.path();
+                let child_name = entry.file_name().to_string_lossy().to_string();
 
-            // 1. The Bouncer: If the file is on our ignore list, or is a previously generated text file, mark it as "Ignored" and DO NOT open it.
-            if
-                DEFAULT_IGNORE_LIST.contains(&child_name.as_str()) ||
-                child_name.starts_with("AI_BUNDLE_")
-            {
-                children.push(FileNode {
-                    name: child_name,
-                    path: child_path.to_string_lossy().to_string(),
-                    is_dir: child_path.is_dir(),
-                    is_disabled: true,
-                    disable_reason: Some("Ignored".to_string()),
-                    children: None,
-                });
-                continue; // Skip the rest of the loop and move to the next file
-            }
-
-            // 2. The Media Filter: If it's a file, check its ID card (the file extension).
-            // We can't send a .png to ChatGPT, so we disable it and tag it as "Photos", "Video", etc.
-            if child_path.is_file() {
-                if let Some(ext_os) = child_path.extension() {
-                    let ext = ext_os.to_string_lossy().to_lowercase();
-
-                    let reason = match ext.as_str() {
-                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" | "tiff" =>
-                            Some("Photos".to_string()),
-                        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" =>
-                            Some("Video".to_string()),
-                        "mp3" | "wav" | "flac" | "m4a" | "ogg" => Some("Audio".to_string()),
-                        | "pdf"
-                        | "zip"
-                        | "tar"
-                        | "gz"
-                        | "7z"
-                        | "rar"
-                        | "exe"
-                        | "dll"
-                        | "so"
-                        | "dylib"
-                        | "bin"
-                        | "iso" => Some("Binary".to_string()),
-                        _ => None,
-                    };
-
-                    if let Some(r) = reason {
-                        children.push(FileNode {
+                // 1. The Bouncer: If the file is on our ignore list, or is a previously generated text file, mark it as "Ignored" and DO NOT open it.
+                if DEFAULT_IGNORE_LIST.contains(&child_name.as_str())
+                    || child_name.starts_with("AI_BUNDLE_")
+                {
+                    match build_tree(&child_path) {
+                        Ok(mut ignored_dir) => {
+                            ignored_dir.is_disabled = true;
+                            ignored_dir.disable_reason = Some("Ignored".to_string());
+                            children.push(ignored_dir);
+                        }
+                        Err(_) => children.push(FileNode {
                             name: child_name,
                             path: child_path.to_string_lossy().to_string(),
-                            is_dir: false,
+                            is_dir: child_path.is_dir(),
                             is_disabled: true,
-                            disable_reason: Some(r),
-                            children: None,
-                        });
-                        continue;
+                            disable_reason: Some("Ignored".to_string()),
+                            children: Some(Vec::new()),
+                        }),
                     }
+                    continue; // Skip the rest of the loop and move to the next file
+                }
+
+                // 2. The Media Filter: If it's a file, check its ID card (the file extension).
+                // We can't send a .png to ChatGPT, so we disable it and tag it as "Photos", "Video", etc.
+                if child_path.is_file() {
+                    if let Some(ext_os) = child_path.extension() {
+                        let ext = ext_os.to_string_lossy().to_lowercase();
+
+                        let reason = match ext.as_str() {
+                            "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" | "tiff" => {
+                                Some("Photos".to_string())
+                            }
+                            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" => {
+                                Some("Video".to_string())
+                            }
+                            "mp3" | "wav" | "flac" | "m4a" | "ogg" => Some("Audio".to_string()),
+                            "pdf" | "zip" | "tar" | "gz" | "7z" | "rar" | "exe" | "dll" | "so"
+                            | "dylib" | "bin" | "iso" => Some("Binary".to_string()),
+                            _ => None,
+                        };
+
+                        if let Some(r) = reason {
+                            children.push(FileNode {
+                                name: child_name,
+                                path: child_path.to_string_lossy().to_string(),
+                                is_dir: false,
+                                is_disabled: true,
+                                disable_reason: Some(r),
+                                children: None,
+                            });
+                            continue;
+                        }
+                    }
+                }
+
+                // 3. The Dive: If the file passed all filters, run `build_tree` on IT!
+                match build_tree(&child_path) {
+                    Ok(n) => children.push(n),
+                    Err(_) => children.push(FileNode {
+                        name: child_name.clone(),
+                        path: child_path.to_string_lossy().to_string(),
+                        is_dir: child_path.is_dir(),
+                        is_disabled: true,
+                        disable_reason: Some("Unreadable".to_string()),
+                        children: None,
+                    }),
                 }
             }
 
-            // 3. The Dive: If the file passed all filters, run `build_tree` on IT!
-            if let Ok(child_node) = build_tree(&child_path) {
-                children.push(child_node);
-            }
+            // Sort the results: Folders at the top, files at the bottom, organized alphabetically.
         }
-
-        // Sort the results: Folders at the top, files at the bottom, organized alphabetically.
         children.sort_by(|a, b| {
-            b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         node.children = Some(children);
     }
@@ -142,7 +155,7 @@ pub fn write_bundle(
     output_path: String,
     tree_string: String,
     file_paths: Vec<String>,
-    root_path: String
+    root_path: String,
 ) -> Result<String, String> {
     // Create the blank .txt file at the destination
     let mut file = std::fs::File::create(&output_path).map_err(|e| e.to_string())?;
@@ -151,7 +164,12 @@ pub fn write_bundle(
 
     // Conditionally write the family tree map ONLY if the user left the toggle "ON"
     if !tree_string.is_empty() {
-        writeln!(file, "## 📁 REPOSITORY STRUCTURE\n```text\n{}```\n", tree_string).unwrap();
+        writeln!(
+            file,
+            "## 📁 REPOSITORY STRUCTURE\n```text\n{}```\n",
+            tree_string
+        )
+        .unwrap();
         writeln!(file, "---\n").unwrap();
     }
 
@@ -163,7 +181,10 @@ pub fn write_bundle(
 
         if path.is_file() {
             // Cut off the boring computer path ("C:/Users/...") and just keep the project path ("src/App.tsx")
-            let relative_path = path.strip_prefix(&root_path).unwrap_or(path).to_string_lossy();
+            let relative_path = path
+                .strip_prefix(&root_path)
+                .unwrap_or(path)
+                .to_string_lossy();
 
             // Grab the extension (.tsx) so Markdown can color-code the syntax perfectly for the AI
             let ext = path.extension().unwrap_or_default().to_string_lossy();
@@ -192,7 +213,7 @@ pub fn write_bundle(
 #[tauri::command]
 pub fn get_file_contents_for_copy(
     file_paths: Vec<String>,
-    root_path: String
+    root_path: String,
 ) -> Result<String, String> {
     let mut result = String::new(); // Our empty bucket to hold the text
 
@@ -200,7 +221,10 @@ pub fn get_file_contents_for_copy(
         let path = std::path::Path::new(&path_str);
 
         if path.is_file() {
-            let relative_path = path.strip_prefix(&root_path).unwrap_or(path).to_string_lossy();
+            let relative_path = path
+                .strip_prefix(&root_path)
+                .unwrap_or(path)
+                .to_string_lossy();
 
             match std::fs::read_to_string(path) {
                 Ok(content) => {
